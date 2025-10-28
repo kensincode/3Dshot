@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <!-- スマホ対応のビューポート設定 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ローポリ 3Dシューティング</title>
+    <!-- Tailwind CSS 読み込み -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- three.js 読み込み -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        /* 画面全体にゲームを表示し、スクロールバーを非表示にする */
+        body, html {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            height: 100%;
+            width: 100%;
+            font-family: 'Inter', sans-serif;
+            background: #000;
+        }
+        /* canvasを画面いっぱいに */
+        #game-canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 10;
+        }
+        /* UI要素はcanvasの手前に表示 (z-index: 20) */
+        #ui-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 20;
+            /* タッチイベントがcanvasに貫通するように */
+            pointer-events: none;
+            color: white;
+            text-shadow: 0 0 5px rgba(0, 0, 0, 0.7);
+        }
+        /* UI要素の子要素は操作できるようにする */
+        #ui-container > * {
+            pointer-events: auto;
+        }
+        /* ゲームオーバー画面 */
+        #game-over {
+            background: rgba(0, 0, 0, 0.7);
+            border-radius: 1rem;
+            pointer-events: auto;
+        }
+    </style>
+</head>
+<body class="antialiased">
+
+    <!-- ゲーム描画用のCanvas -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- UIコンテナ -->
+    <div id="ui-container" class="p-4 md:p-8">
+        <!-- スコア表示 -->
+        <div id="score" class="absolute top-4 left-4 text-2xl md:text-4xl font-bold">
+            SCORE: 0
+        </div>
+        
+        <!-- 体力（シールド）表示 -->
+        <div class="absolute top-4 right-4 text-2xl md:text-4xl font-bold">
+            <span>SHIELD:</span>
+            <span id="shield-container">
+                <!-- 体力アイコンがここに追加されます -->
+            </span>
+        </div>
+
+
+        <!-- ゲームオーバー / スタート画面 -->
+        <div id="game-over" class="hidden absolute inset-0 m-auto w-11/12 md:w-1/2 h-1/3 max-w-lg p-6 flex flex-col justify-center items-center text-center space-y-4">
+            <h2 id="game-over-title" class="text-3xl md:text-5xl font-bold text-red-500">GAME OVER</h2>
+            <p id="game-over-score" class="text-xl md:text-2xl">FINAL SCORE: 0</p>
+            <button id="restart-button" class="px-6 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg text-lg font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400">
+                RESTART
+            </button>
+        </div>
+    </div>
+
+    <script type="module">
+        // ----------------------------------------
+        // three.js 初期設定
+        // ----------------------------------------
+
+        let scene, camera, renderer, clock;
+        let player, gridHelper;
+        let lasers = [];
+        let enemies = [];
+        let enemyLasers = []; // 敵の弾
+        let powerUps = []; // パワーアップアイテム
+        let stars;
+        let score = 0;
+        let isGameOver = true;
+        let enemySpawnTimer = 0;
+        const gameSpeed = 2.5;
+
+        // プレイヤーの状態
+        let playerHealth = 3;
+        const playerMaxHealth = 3;
+        let playerPower = 1;
+        let powerUpTimer = 0;
+
+        // UI要素
+        const scoreElement = document.getElementById('score');
+        const shieldContainer = document.getElementById('shield-container');
+        const gameOverElement = document.getElementById('game-over');
+        const gameOverTitle = document.getElementById('game-over-title');
+        const gameOverScore = document.getElementById('game-over-score');
+        const restartButton = document.getElementById('restart-button');
+        const canvas = document.getElementById('game-canvas');
+
+        // プレイヤーの移動ターゲット（スクリーン座標）
+        let playerTargetX = 0;
+        let playerTargetY = 5; // 初期位置を少し上にする
+
+        // ----------------------------------------
+        // ゲームの初期化
+        // ----------------------------------------
+        function init() {
+            // シーン
+            scene = new THREE.Scene();
+            scene.fog = new THREE.Fog(0x000000, 100, 300); // 奥を暗くする
+
+            // 時計
+            clock = new THREE.Clock();
+
+            // カメラ
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 10, 20); // プレイヤーの後方視点
+            
+            // レンダラー
+            renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+
+            // ライト
+            const ambientLight = new THREE.AmbientLight(0xaaaaaa);
+            scene.add(ambientLight);
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+            directionalLight.position.set(5, 10, 7.5);
+            scene.add(directionalLight);
+
+            // プレイヤー作成
+            createPlayer();
+            
+            // 地面のグリッド作成
+            createGrid();
+
+            // 星空の作成
+            createStars();
+
+            // イベントリスナー設定
+            setupEventListeners();
+            
+            // スタート画面表示
+            showStartScreen();
+        }
+
+        // ----------------------------------------
+        // ゲーム開始 / リセット
+        // ----------------------------------------
+        function startGame() {
+            // 状態リセット
+            score = 0;
+            isGameOver = false;
+            enemySpawnTimer = 0;
+            playerHealth = playerMaxHealth;
+            playerPower = 1;
+            powerUpTimer = 0;
+            updateShieldUI();
+            scoreElement.textContent = "SCORE: 0";
+            
+            // UI非表示
+            gameOverElement.classList.add('hidden');
+            scoreElement.classList.remove('hidden');
+
+            // プレイヤー位置リセット
+            player.position.set(0, 5, 0);
+            playerTargetX = 0;
+            playerTargetY = 5;
+            camera.position.set(0, 10, 20);
+            camera.lookAt(player.position);
+
+            // 既存のオブジェクトを全削除
+            [...lasers, ...enemies, ...enemyLasers, ...powerUps].forEach(obj => {
+                const target = obj.mesh || obj; // enemies配列は {mesh, ...} の形式
+                scene.remove(target);
+            });
+            lasers = [];
+            enemies = [];
+            enemyLasers = [];
+            powerUps = [];
+
+            // ゲームループ開始
+            if (!clock.running) {
+                clock.start();
+                animate();
+            }
+        }
+        
+        function showStartScreen() {
+            isGameOver = true;
+            gameOverTitle.textContent = "3D SHOOTER";
+            gameOverTitle.classList.remove("text-red-500");
+            gameOverScore.classList.add("hidden");
+            restartButton.textContent = "START";
+            gameOverElement.classList.remove("hidden");
+            scoreElement.classList.add('hidden');
+        }
+
+        // ----------------------------------------
+        // ゲームオーバー処理
+        // ----------------------------------------
+        function handleGameOver() {
+            if (isGameOver) return; // 既にゲームオーバーなら何もしない
+            
+            isGameOver = true;
+            clock.stop();
+
+            // UI表示
+            gameOverTitle.textContent = "GAME OVER";
+            gameOverTitle.classList.add("text-red-500");
+            gameOverScore.textContent = `FINAL SCORE: ${score}`;
+            gameOverScore.classList.remove("hidden");
+            restartButton.textContent = "RESTART";
+            gameOverElement.classList.remove('hidden');
+        }
+
+        // ----------------------------------------
+        // UI更新
+        // ----------------------------------------
+        function updateShieldUI() {
+            shieldContainer.innerHTML = '';
+            for (let i = 0; i < playerHealth; i++) {
+                const shieldIcon = document.createElement('span');
+                shieldIcon.textContent = '❤️'; // シンプルなハートアイコン
+                shieldIcon.className = 'inline-block text-red-500';
+                shieldContainer.appendChild(shieldIcon);
+            }
+        }
+
+        // ----------------------------------------
+        // オブジェクト作成
+        // ----------------------------------------
+
+        function createPlayer() {
+            const playerGroup = new THREE.Group();
+
+            // 機体（ローポリ風）
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, flatShading: true });
+            const bodyGeo = new THREE.ConeGeometry(1.5, 6, 8);
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.rotation.x = Math.PI / 2;
+            playerGroup.add(body);
+
+            // 翼
+            const wingMat = new THREE.MeshStandardMaterial({ color: 0x999999, flatShading: true });
+            const wingGeo = new THREE.BoxGeometry(10, 0.5, 2);
+            const wing = new THREE.Mesh(wingGeo, wingMat);
+            wing.position.y = -0.5;
+            playerGroup.add(wing);
+
+            // コックピット
+            const cockpitMat = new THREE.MeshStandardMaterial({ color: 0x3366cc, flatShading: true });
+            const cockpitGeo = new THREE.BoxGeometry(1, 0.8, 1.5);
+            const cockpit = new THREE.Mesh(cockpitGeo, cockpitMat);
+            cockpit.position.z = 1;
+            playerGroup.add(cockpit);
+
+            player = playerGroup;
+            player.position.set(0, 5, 0);
+            scene.add(player);
+        }
+
+        function createGrid() {
+            // 地面を進むグリッド
+            gridHelper = new THREE.GridHelper(400, 40, 0x00ff00, 0x00ff00);
+            gridHelper.position.y = -10; // プレイヤーのはるか下に配置
+            scene.add(gridHelper);
+        }
+
+        function createStars() {
+            // 星空
+            const starGeometry = new THREE.BufferGeometry();
+            const starMaterial = new THREE.PointsMaterial({ color: 0xffffff, size: 0.5 });
+            const starVertices = [];
+            for (let i = 0; i < 1000; i++) {
+                const x = (Math.random() - 0.5) * 500;
+                const y = (Math.random() - 0.5) * 500;
+                const z = (Math.random() - 0.5) * 500;
+                starVertices.push(x, y, z);
+            }
+            starGeometry.setAttribute('position', new THREE.Float32BufferAttribute(starVertices, 3));
+            stars = new THREE.Points(starGeometry, starMaterial);
+            scene.add(stars);
+        }
+
+        function createLaser() {
+            const laserMaterial = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
+            const laserGeometry = new THREE.CylinderGeometry(0.2, 0.2, 3, 8);
+
+            const createSingleLaser = (offsetX) => {
+                const laser = new THREE.Mesh(laserGeometry, laserMaterial);
+                laser.position.copy(player.position);
+                laser.position.x += offsetX;
+                laser.position.z -= 3;
+                laser.rotation.x = Math.PI / 2;
+                laser.userData.boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3());
+                laser.userData.boundingBox.setFromObject(laser);
+                lasers.push(laser);
+                scene.add(laser);
+            };
+
+            if (playerPower > 1) {
+                // パワーアップ時: 2連レーザー
+                createSingleLaser(-0.5);
+                createSingleLaser(0.5);
+            } else {
+                // 通常時
+                createSingleLaser(0);
+            }
+        }
+
+        function createEnemy() {
+            const enemySize = 5; // 敵の基本サイズを大きく
+            let enemyMaterial, enemyGeometry;
+            let type = 'normal';
+            let health = 1;
+            let speed = 1.0;
+            let shootTimer = 0;
+
+            const rand = Math.random();
+            if (rand < 0.2) {
+                // 射撃タイプ (黄)
+                type = 'shooter';
+                health = 2;
+                speed = 0.5; // ゆっくり近づく
+                shootTimer = Math.random() * 2 + 1; // 1〜3秒で発射開始
+                enemyMaterial = new THREE.MeshStandardMaterial({ color: 0xffff00, flatShading: true });
+                enemyGeometry = new THREE.OctahedronGeometry(enemySize * 0.8, 0);
+            } else if (rand < 0.5) {
+                // 高速タイプ (紫)
+                type = 'fast';
+                health = 1;
+                speed = 2.0; // 速い
+                enemyMaterial = new THREE.MeshStandardMaterial({ color: 0xff00ff, flatShading: true });
+                enemyGeometry = new THREE.ConeGeometry(enemySize * 0.7, enemySize * 1.5, 4);
+            } else {
+                // 通常タイプ (赤)
+                type = 'normal';
+                health = 1;
+                speed = 1.0;
+                enemyMaterial = new THREE.MeshStandardMaterial({ color: 0xff0000, flatShading: true });
+                enemyGeometry = new THREE.BoxGeometry(enemySize, enemySize, enemySize);
+            }
+            
+            const enemy = new THREE.Mesh(enemyGeometry, enemyMaterial);
+
+            // 画面奥、ランダムなX,Y位置に出現
+            const x = (Math.random() - 0.5) * 80; // 移動範囲より広く
+            const y = Math.random() * 35 + 5;     // 
+            const z = -200; // はるか奥
+            enemy.position.set(x, y, z);
+            
+            // バウンディングボックス設定
+            const boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3());
+            boundingBox.setFromObject(enemy);
+            
+            enemies.push({ 
+                mesh: enemy, 
+                boundingBox: boundingBox,
+                type: type,
+                health: health,
+                speed: speed,
+                shootTimer: shootTimer
+            });
+            scene.add(enemy);
+        }
+        
+        function createEnemyLaser(position) {
+            const laserMaterial = new THREE.MeshBasicMaterial({ color: 0xff6600 }); // オレンジ色
+            const laserGeometry = new THREE.SphereGeometry(0.5, 8, 8);
+            const laser = new THREE.Mesh(laserGeometry, laserMaterial);
+            
+            laser.position.copy(position);
+            laser.userData.boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3());
+            laser.userData.boundingBox.setFromObject(laser);
+
+            enemyLasers.push(laser);
+            scene.add(laser);
+        }
+
+        function createPowerUp(position) {
+            const powerUpMaterial = new THREE.MeshStandardMaterial({ 
+                color: 0x00ff00, 
+                emissive: 0x00ff00, // 発光
+                flatShading: true 
+            });
+            const powerUpGeometry = new THREE.BoxGeometry(2, 2, 2);
+            const powerUp = new THREE.Mesh(powerUpGeometry, powerUpMaterial);
+            
+            powerUp.position.copy(position);
+            powerUp.userData.boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3());
+            powerUp.userData.boundingBox.setFromObject(powerUp);
+
+            powerUps.push(powerUp);
+            scene.add(powerUp);
+        }
+
+        // ----------------------------------------
+        // イベントリスナー設定
+        // ----------------------------------------
+        
+        let touchMoveId = null; // 移動操作中のタッチID
+        // ★移動範囲を拡大
+        const moveBounds = { x: 40, yMin: 2, yMax: 40 }; // プレイヤーの移動範囲
+
+        function setupEventListeners() {
+            // --- スマホ用タッチイベント ---
+            
+            // タッチ開始
+            canvas.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                for (const touch of e.changedTouches) {
+                    if (touch.clientX < window.innerWidth / 2) {
+                        // 左側: 移動
+                        if (touchMoveId === null) {
+                            touchMoveId = touch.identifier;
+                            updatePlayerTarget(touch.clientX, touch.clientY);
+                        }
+                    } else {
+                        // 右側: 射撃
+                        shoot();
+                    }
+                }
+            }, { passive: false });
+
+            // タッチ移動
+            canvas.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                for (const touch of e.touches) {
+                    if (touch.identifier === touchMoveId) {
+                        updatePlayerTarget(touch.clientX, touch.clientY);
+                        break; // 移動用のタッチのみ処理
+                    }
+                }
+            }, { passive: false });
+
+            // タッチ終了
+            canvas.addEventListener('touchend', (e) => {
+                e.preventDefault();
+                for (const touch of e.changedTouches) {
+                    if (touch.identifier === touchMoveId) {
+                        touchMoveId = null;
+                        // 指を離したら中央に戻る (オプション)
+                        // playerTargetX = 0;
+                        // playerTargetY = 5;
+                    }
+                }
+            });
+
+            // --- PC用マウスイベント ---
+            
+            // マウス移動
+            window.addEventListener('mousemove', (e) => {
+                // タッチ操作中はマウスを無効化
+                if (touchMoveId !== null) return;
+                updatePlayerTarget(e.clientX, e.clientY);
+            });
+
+            // マウスダウン (射撃)
+            window.addEventListener('mousedown', (e) => {
+                // タッチ操作中はマウスを無効化
+                if (touchMoveId !== null) return;
+                shoot();
+            });
+
+            // ウィンドウリサイズ
+            window.addEventListener('resize', onWindowResize);
+            
+            // リスタートボタン
+            restartButton.addEventListener('click', (e) => {
+                e.stopPropagation(); // 親へのイベント伝播を停止
+                startGame();
+            });
+        }
+
+        function updatePlayerTarget(x, y) {
+            // スクリーン座標 (0-1) を ワールド座標のターゲット (-1 ~ 1) に正規化
+            const normX = (x / window.innerWidth) * 2 - 1;
+            const normY = -(y / window.innerHeight) * 2 + 1;
+
+            // ゲーム内の移動範囲にマッピング
+            playerTargetX = normX * moveBounds.x;
+            playerTargetY = (normY + 1) * 0.5 * (moveBounds.yMax - moveBounds.yMin) + moveBounds.yMin;
+        }
+        
+        function shoot() {
+            if (isGameOver) return;
+            createLaser();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // ----------------------------------------
+        // ゲームループ
+        // ----------------------------------------
+        function animate() {
+            if (isGameOver) return; // ゲームオーバーならループ停止
+
+            requestAnimationFrame(animate);
+
+            const delta = clock.getDelta();
+            const moveSpeed = gameSpeed * delta * 60; // 60FPS基準の速度
+
+            // ★ プレイヤーのバウンディングボックスをここで一度だけ定義・更新
+            const playerBox = new THREE.Box3().setFromObject(player);
+
+            // --- 更新処理 ---
+
+            // パワーアップタイマー更新
+            if (powerUpTimer > 0) {
+                powerUpTimer -= delta;
+                if (powerUpTimer <= 0) {
+                    playerPower = 1; // パワーダウン
+                }
+            }
+
+            // プレイヤーの移動 (ターゲットに向かって滑らかに)
+            player.position.x += (playerTargetX - player.position.x) * 0.1;
+            player.position.y += (playerTargetY - player.position.y) * 0.1;
+
+            // プレイヤーの傾き (移動量に応じて)
+            player.rotation.z = (playerTargetX - player.position.x) * -0.02;
+            player.rotation.x = (playerTargetY - player.position.y) * 0.02;
+
+
+            // カメラをプレイヤーに追従
+            camera.position.x = player.position.x;
+            camera.position.y = player.position.y + 5; // 少し上から
+            camera.lookAt(player.position.x, player.position.y, player.position.z - 10); // プレイヤーの少し前を見る
+
+            // 背景（グリッドと星）のスクロール
+            gridHelper.position.z += moveSpeed;
+            if (gridHelper.position.z > 20) gridHelper.position.z = 0;
+            
+            stars.position.z += moveSpeed * 0.5;
+            if (stars.position.z > 200) stars.position.z = -200;
+
+
+            // レーザーの移動と削除
+            for (let i = lasers.length - 1; i >= 0; i--) {
+                const laser = lasers[i];
+                laser.position.z -= moveSpeed * 2.5; // 高速移動
+                
+                // 画面外に出たら削除
+                if (laser.position.z < -200) {
+                    scene.remove(laser);
+                    lasers.splice(i, 1);
+                } else {
+                    // バウンディングボックス更新
+                    laser.userData.boundingBox.setFromObject(laser);
+                }
+            }
+            
+            // 敵の弾の移動と削除
+            // ★ const playerBox = new THREE.Box3().setFromObject(player); // 削除
+
+            for (let i = enemyLasers.length - 1; i >= 0; i--) {
+                const laser = enemyLasers[i];
+                laser.position.z += moveSpeed * 1.5; // プレイヤーに向かってくる
+                
+                // 画面外（手前）に出たら削除
+                if (laser.position.z > camera.position.z) {
+                    scene.remove(laser);
+                    enemyLasers.splice(i, 1);
+                    continue;
+                }
+                
+                // バウンディングボックス更新
+                laser.userData.boundingBox.setFromObject(laser);
+
+                // 当たり判定: 敵の弾 vs プレイヤー
+                if (laser.userData.boundingBox.intersectsBox(playerBox)) {
+                    scene.remove(laser);
+                    enemyLasers.splice(i, 1);
+                    
+                    playerHealth--;
+                    updateShieldUI();
+                    if (playerHealth <= 0) {
+                        handleGameOver();
+                    }
+                    break;
+                }
+            }
+
+            // パワーアップアイテムの移動と削除
+            for (let i = powerUps.length - 1; i >= 0; i--) {
+                const item = powerUps[i];
+                item.position.z += moveSpeed; // プレイヤーに向かってくる
+                item.rotation.y += delta * 2; // 回転
+                
+                if (item.position.z > camera.position.z) {
+                    scene.remove(item);
+                    powerUps.splice(i, 1);
+                    continue;
+                }
+                
+                item.userData.boundingBox.setFromObject(item);
+
+                // 当たり判定: アイテム vs プレイヤー
+                if (item.userData.boundingBox.intersectsBox(playerBox)) {
+                    scene.remove(item);
+                    powerUps.splice(i, 1);
+                    
+                    // パワーアップ
+                    playerPower = 2; // 2連レーザー
+                    powerUpTimer = 10; // 10秒間
+                }
+            }
+
+
+            // 敵のスポーン
+            enemySpawnTimer -= delta;
+            if (enemySpawnTimer <= 0) {
+                enemySpawnTimer = 1.0; // 1秒ごとにスポーン
+                createEnemy();
+            }
+
+            // 敵の移動と削除
+            // ★ const playerBox = new THREE.Box3().setFromObject(player); // 削除
+
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+                const enemyMesh = enemy.mesh;
+                
+                // タイプ別移動
+                if (enemy.type === 'shooter') {
+                    // 射撃タイプ: z = -100 で停止
+                    if (enemyMesh.position.z < -100) {
+                        enemyMesh.position.z += moveSpeed * enemy.speed;
+                    } else {
+                        // 停止して射撃
+                        enemy.shootTimer -= delta;
+                        if (enemy.shootTimer <= 0) {
+                            createEnemyLaser(enemyMesh.position);
+                            enemy.shootTimer = 2.0; // 2秒ごとに発射
+                        }
+                    }
+                } else {
+                    // 通常・高速タイプ: まっすぐ進む
+                    enemyMesh.position.z += moveSpeed * enemy.speed;
+                }
+
+
+                // 画面外（手前）に出たら削除
+                if (enemyMesh.position.z > camera.position.z) {
+                    scene.remove(enemyMesh);
+                    enemies.splice(i, 1);
+                    continue;
+                }
+                
+                // バウンディングボックス更新
+                enemy.boundingBox.setFromObject(enemyMesh);
+
+                // 当たり判定: 敵 vs プレイヤー
+                if (enemy.boundingBox.intersectsBox(playerBox)) {
+                    scene.remove(enemyMesh);
+                    enemies.splice(i, 1);
+                    
+                    // プレイヤーもダメージ
+                    playerHealth = 0; // 激突は即死
+                    updateShieldUI();
+                    handleGameOver(); // ゲームオーバー
+                    break; // このフレームの当たり判定終了
+                }
+
+                // 当たり判定: 敵 vs レーザー
+                for (let j = lasers.length - 1; j >= 0; j--) {
+                    const laser = lasers[j];
+                    if (enemy.boundingBox.intersectsBox(laser.userData.boundingBox)) {
+                        
+                        scene.remove(laser); // レーザー削除
+                        lasers.splice(j, 1);
+                        
+                        enemy.health--; // 体力減少
+
+                        if (enemy.health <= 0) {
+                            // 敵を撃破
+                            scene.remove(enemyMesh);
+                            enemies.splice(i, 1);
+                            
+                            // スコア加算
+                            let points = 100;
+                            if (enemy.type === 'fast') points = 200;
+                            if (enemy.type === 'shooter') points = 300;
+                            score += points;
+                            scoreElement.textContent = `SCORE: ${score}`;
+                            
+                            // 10%の確率でパワーアップアイテムをドロップ
+                            if (Math.random() < 0.1) {
+                                createPowerUp(enemyMesh.position);
+                            }
+
+                        }
+                        
+                        break; // この敵は削除または体力減少したのでレーザーチェック終了
+                    }
+                }
+            }
+
+            // --- 描画 ---
+            renderer.render(scene, camera);
+        }
+
+        // 初期化実行
+        init();
+
+    </script>
+</body>
+</html>
+
